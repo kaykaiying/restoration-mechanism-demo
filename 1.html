@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Mechanism Verification – 0–100 Scale</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --bg: #05070a;
+      --card: #10151f;
+      --accent: #27d3ff;
+      --text-main: #f5f7fb;
+      --text-muted: #9aa3b8;
+      --radius: 18px;
+    }
+    * { box-sizing:border-box; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif; }
+    body {
+      margin:0;
+      padding:2rem;
+      background:radial-gradient(circle at top,#182438 0,#05070a 55%);
+      color:var(--text-main);
+    }
+    h1 { margin:0 0 .3rem; font-size:2rem; letter-spacing:.04em; }
+    .subtitle { color:var(--accent); font-size:.86rem; font-weight:600; letter-spacing:.12em; text-transform:uppercase; }
+    p { margin:.25rem 0; font-size:.9rem; color:var(--text-muted); line-height:1.5; }
+
+    .layout{
+      margin-top:1.4rem;
+      display:grid;
+      grid-template-columns:1.1fr 1.9fr;
+      gap:1.3rem;
+    }
+    .card{
+      background:linear-gradient(135deg,#111727,#0a0f18);
+      border-radius:var(--radius);
+      border:1px solid rgba(255,255,255,.06);
+      padding:1.1rem 1.3rem;
+      box-shadow:0 18px 40px rgba(0,0,0,.45);
+    }
+    label{
+      display:block;
+      margin-top:.4rem;
+      font-size:.85rem;
+      font-weight:500;
+      color:var(--text-main);
+    }
+    textarea{
+      width:100%;
+      min-height:70px;
+      resize:vertical;
+      border-radius:10px;
+      border:1px solid rgba(255,255,255,.12);
+      background:rgba(4,8,15,.85);
+      color:var(--text-main);
+      padding:.4rem .5rem;
+      font-size:.84rem;
+    }
+    textarea::placeholder{ color:#66708a; font-size:.8rem; }
+
+    button{
+      margin-top:.7rem;
+      padding:.5rem 1.1rem;
+      border-radius:999px;
+      border:1px solid rgba(39,211,255,.4);
+      background:radial-gradient(circle at top,#27d3ff,#0b2435);
+      color:#021018;
+      font-weight:600;
+      font-size:.9rem;
+      cursor:pointer;
+    }
+    button:hover{ filter:brightness(1.05); }
+
+    .canvas-wrapper{ position:relative; height:240px; margin-top:.5rem; }
+    .metrics{
+      margin-top:.7rem;
+      display:flex;
+      gap:.8rem;
+      flex-wrap:wrap;
+      font-size:.86rem;
+    }
+    .metric{
+      padding:.35rem .6rem;
+      border-radius:999px;
+      background:rgba(255,255,255,.05);
+      border:1px solid rgba(255,255,255,.08);
+    }
+
+    @media(max-width:900px){
+      body{padding:1.2rem;}
+      .layout{grid-template-columns:1fr;}
+    }
+  </style>
+</head>
+<body>
+  <h1>Mechanism Verification</h1>
+  <div class="subtitle">Original Score vs 3-ring Score · 0–100 Scale</div>
+  <p>
+    输入一组 <strong>Original scores（主观打分，0–100）</strong> 和一组
+    <strong>3-ring scores（三环得分，0–100）</strong>。数量可以是 15 个或更多，
+    两边数量必须一样。页面会计算 Error、MAE、Pearson’s r，并画出散点图。
+  </p>
+
+  <div class="layout">
+    <!-- 输入区域 -->
+    <section class="card">
+      <h2>1. Input data</h2>
+      <p style="font-size:.8rem;">
+        数值范围：<strong>0–100</strong>。用逗号、空格或回车分隔，支持中文逗号「，」。<br>
+        例子：<code>72, 65, 88, 54, 91, 76, ...</code>
+      </p>
+
+      <label for="orig">Original scores（原始主观打分，0–100）</label>
+      <textarea id="orig" placeholder="例如：72, 65, 88, 54, 91, 76, ..."></textarea>
+
+      <label for="ring">3-ring scores（三环计算得分，0–100）</label>
+      <textarea id="ring" placeholder="例如：70, 68, 85, 57, 93, 74, ..."></textarea>
+
+      <button id="updateBtn">Update scatter &amp; metrics</button>
+    </section>
+
+    <!-- 图 + 结果 -->
+    <section class="card">
+      <h2>Scatter &amp; metrics</h2>
+      <div class="canvas-wrapper">
+        <canvas id="scatterChart"></canvas>
+      </div>
+      <div class="canvas-wrapper">
+        <canvas id="errorChart"></canvas>
+      </div>
+      <div class="metrics" id="metricsBox">
+        <!-- N / MAE / r 会放在这里 -->
+      </div>
+    </section>
+  </div>
+
+  <script>
+    // 解析数字：支持中英文逗号、空格、换行等
+    function parseNumbers(str){
+      if(!str) return [];
+      const normalized = str.replace(/，/g, ",");
+      const matches = normalized.match(/[+-]?\d*\.?\d+/g);
+      return matches ? matches.map(Number) : [];
+    }
+
+    function computeErrors(orig, ring){
+      const errors = [];
+      for(let i=0;i<orig.length;i++){
+        errors.push(ring[i] - orig[i]); // Errorᵢ = 3-ringᵢ − Originalᵢ
+      }
+      return errors;
+    }
+
+    function computeMAE(errors){
+      if(!errors.length) return 0;
+      let sum = 0;
+      for(const e of errors) sum += Math.abs(e);
+      return sum / errors.length; // 单位：分（0–100 量表）
+    }
+
+    function computePearson(orig, ring){
+      const n = orig.length;
+      if(!n || n !== ring.length) return NaN;
+      let sumX=0,sumY=0;
+      for(let i=0;i<n;i++){
+        sumX += orig[i];
+        sumY += ring[i];
+      }
+      const meanX = sumX/n, meanY = sumY/n;
+      let num=0,denX=0,denY=0;
+      for(let i=0;i<n;i++){
+        const dx = orig[i]-meanX;
+        const dy = ring[i]-meanY;
+        num  += dx*dy;
+        denX += dx*dx;
+        denY += dy*dy;
+      }
+      if(!denX || !denY) return NaN;
+      return num / Math.sqrt(denX*denY);
+    }
+
+    function round(v,d=3){ return Math.round(v*10**d)/10**d; }
+
+    // 初始化图
+    const scatterCtx = document.getElementById("scatterChart").getContext("2d");
+    const errorCtx   = document.getElementById("errorChart").getContext("2d");
+
+    let scatterChart = new Chart(scatterCtx,{
+      type:"scatter",
+      data:{ datasets:[] },
+      options:{
+        responsive:true, maintainAspectRatio:false,
+        plugins:{
+          legend:{ display:false },
+          tooltip:{ callbacks:{
+            label:(ctx)=>`(${ctx.parsed.x.toFixed(1)}, ${ctx.parsed.y.toFixed(1)})`
+          }}
+        },
+        scales:{
+          x:{
+            title:{display:true,text:"Original score (0–100)"},
+            ticks:{color:"#c6d0f5"},
+            grid:{color:"rgba(255,255,255,.07)"},
+            min:0, max:100
+          },
+          y:{
+            title:{display:true,text:"3-ring score (0–100)"},
+            ticks:{color:"#c6d0f5"},
+            grid:{color:"rgba(255,255,255,.07)"},
+            min:0, max:100
+          }
+        }
+      }
+    });
+
+    let errorChart = new Chart(errorCtx,{
+      type:"bar",
+      data:{ labels:[], datasets:[{ label:"Error (3-ring − Original)", data:[] }] },
+      options:{
+        responsive:true, maintainAspectRatio:false,
+        plugins:{ legend:{display:false} },
+        scales:{
+          x:{ ticks:{color:"#c6d0f5"}, grid:{display:false} },
+          y:{ ticks:{color:"#c6d0f5"}, grid:{color:"rgba(255,255,255,.08)"} }
+        }
+      }
+    });
+
+    document.getElementById("updateBtn").addEventListener("click",()=>{
+      const origText = document.getElementById("orig").value;
+      const ringText = document.getElementById("ring").value;
+
+      const origArr = parseNumbers(origText);
+      const ringArr = parseNumbers(ringText);
+
+      if(!origArr.length || !ringArr.length){
+        alert("Please input BOTH original scores and 3-ring scores (0–100).");
+        return;
+      }
+      if(origArr.length !== ringArr.length){
+        alert("The two lists must contain the SAME number of values.");
+        return;
+      }
+
+      const n = origArr.length;
+      const errors = computeErrors(origArr, ringArr);
+      const mae = computeMAE(errors);
+      const r   = computePearson(origArr, ringArr);
+
+      // 更新散点图
+      scatterChart.data.datasets = [{
+        data: origArr.map((x,i)=>({ x, y:ringArr[i] })),
+        pointRadius:4,
+        pointHoverRadius:5
+      }];
+      scatterChart.update();
+
+      // 更新误差柱状图
+      errorChart.data.labels = Array.from({length:n},(_,i)=>`#${i+1}`);
+      errorChart.data.datasets[0].data = errors.map(e=>round(e,2));
+      errorChart.update();
+
+      // 更新数值展示
+      const box = document.getElementById("metricsBox");
+      box.innerHTML = `
+        <div class="metric"><strong>N</strong> = ${n}</div>
+        <div class="metric"><strong>MAE</strong> = ${round(mae,2)} / 100</div>
+        <div class="metric"><strong>Pearson's r</strong> = ${isNaN(r) ? "–" : round(r,3)}</div>
+      `;
+    });
+  </script>
+</body>
+</html>
